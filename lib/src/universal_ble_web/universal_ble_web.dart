@@ -24,6 +24,7 @@ class UniversalBleWeb extends UniversalBlePlatform {
   final Map<String, BluetoothDevice> _bluetoothDeviceList = {};
   final Map<String, StreamSubscription> _deviceAdvertisementStreamList = {};
   static const _advertisementTimeout = Duration(seconds: 5);
+  static const _connectAdvertisementWait = Duration(seconds: 10);
   final Map<String, StreamSubscription> _connectedDeviceStreamList = {};
   final Map<String, StreamSubscription> _characteristicStreamList = {};
   final Map<String, List<_UniversalWebBluetoothService>> _serviceCache = {};
@@ -116,6 +117,54 @@ class UniversalBleWeb extends UniversalBlePlatform {
     }
   }
 
+  /// Waits for [device]'s next advertisement before a connection attempt.
+  ///
+  /// Chrome on macOS connects through its adapter's list of nearby devices,
+  /// which only a scan refreshes. A device that has not been seen for a few
+  /// minutes then fails with "Could not connect ... for unknown reason" until
+  /// the chooser scans again. Watching for one advertisement refreshes that
+  /// list without the chooser. This needs advertisement watching
+  /// (`chrome://flags/#enable-experimental-web-platform-features`); without
+  /// it, or if nothing is heard in time, the connection is attempted anyway.
+  Future<void> _awaitAdvertisement(BluetoothDevice device,
+      Completer<void> cancellation, Duration? remaining) async {
+    if (!device.hasWatchAdvertisements()) return;
+    var wait = _connectAdvertisementWait;
+    // Leave time for the connection itself.
+    if (remaining != null) {
+      final budget = remaining - const Duration(seconds: 3);
+      if (budget < wait) wait = budget;
+    }
+    if (wait <= Duration.zero) return;
+    final heard = Completer<void>();
+    var watching = false;
+    StreamSubscription? subscription;
+    try {
+      // The stream replays the last advertisement on listen; only an
+      // advertisement received after the watch starts shows the device is near.
+      subscription = device.advertisements.listen((_) {
+        if (watching && !heard.isCompleted) heard.complete();
+      }, onError: (Object _) {
+        if (!heard.isCompleted) heard.complete();
+      });
+      await Future<void>.delayed(Duration.zero);
+      watching = true;
+      await device.watchAdvertisements(null, _advertisementTimeout);
+      await Future.any([heard.future, cancellation.future])
+          .timeout(wait, onTimeout: () {});
+    } catch (error) {
+      UniversalLogger.logError('WebConnectAdvertisementWait: $error');
+    } finally {
+      await subscription?.cancel();
+      // Never connect while the browser is still scanning for this device.
+      try {
+        await device.unwatchAdvertisements().timeout(_advertisementTimeout);
+      } catch (error) {
+        UniversalLogger.logError('WebConnectAdvertisementStop: $error');
+      }
+    }
+  }
+
   Future<void> _connectDevice(BluetoothDevice device, int generation,
       Completer<void> cancellation, Duration? timeout, Stopwatch clock) async {
     final deviceId = device.id;
@@ -123,7 +172,13 @@ class UniversalBleWeb extends UniversalBlePlatform {
     _assertConnectionGeneration(deviceId, generation);
     await _connectedDeviceStreamList.remove(deviceId)?.cancel();
     _assertConnectionGeneration(deviceId, generation);
-    final remaining = timeout == null ? null : timeout - clock.elapsed;
+    var remaining = timeout == null ? null : timeout - clock.elapsed;
+    if (remaining != null && remaining <= Duration.zero) {
+      throw TimeoutException('Connection setup timed out');
+    }
+    await _awaitAdvertisement(device, cancellation, remaining);
+    _assertConnectionGeneration(deviceId, generation);
+    remaining = timeout == null ? null : timeout - clock.elapsed;
     if (remaining != null && remaining <= Duration.zero) {
       throw TimeoutException('Connection setup timed out');
     }
