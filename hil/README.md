@@ -9,11 +9,12 @@ repository. Test commands go over BLE. USB serial is only used for Zephyr logs.
 
 ## 1. Current coverage
 
-The Windows suite contains 118 implemented hardware tests:
+The Windows suite contains 122 implemented hardware tests:
 
 - 26 baseline tests for ordinary BLE behavior;
 - 70 fault injection tests for hostile peripheral behavior, advertising
   changes, timing, and lifecycle races;
+- 4 duplicate UUID tests, which run on every native platform;
 - 22 Windows tests for request order, autoConnect, the GATT query limit,
   bonding and the radio.
 
@@ -89,7 +90,10 @@ advertising. From this directory, run:
 flutter pub get
 flutter test integration_test/baseline_hil_test.dart -d windows
 flutter test integration_test/fault_injection_hil_test.dart -d windows
+flutter test integration_test/duplicate_uuid_hil_test.dart -d windows
 ```
+
+The duplicate UUID tests need a fixture image with opcode `1c`.
 
 If you already know the Windows device ID, you can skip the initial scan:
 

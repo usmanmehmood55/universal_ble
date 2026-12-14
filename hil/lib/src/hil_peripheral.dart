@@ -49,6 +49,18 @@ abstract final class HilCommand {
   static const pauseAdvertising = 0x18;
   static const setBonding = 0x19;
   static const setAdvertisingProfile = 0x1a;
+  static const setDuplicateUuidService = 0x1c;
+}
+
+/// The fixture's duplicate-UUID service ([HilCommand.setDuplicateUuidService]):
+/// a second instance of [HilUuid.service] holding two instances of
+/// [HilUuid.read], each with its own User Description. Reading either returns
+/// one of these values, so a request that reaches the wrong instance shows.
+abstract final class HilDuplicateUuid {
+  static const valueA = 'DUPLICATE-A';
+  static const valueB = 'DUPLICATE-B';
+  static const descriptionA = 'Duplicate A';
+  static const descriptionB = 'Duplicate B';
 }
 
 /// Flags of [HilCommand.setAdvertisingProfile]. Each takes effect when the
@@ -323,6 +335,18 @@ final class HilPeripheral {
   /// bytes, or 2 with [HilAdvertising.counter]. Reset restores the default.
   Future<void> setAdvertisingProfile(int flags, {List<int> extra = const []}) =>
       command(HilCommand.setAdvertisingProfile, [flags, ...extra]);
+
+  /// Adds or removes the fixture's duplicate-UUID service; see
+  /// [HilDuplicateUuid]. Reset removes it.
+  Future<void> setDuplicateUuidService({required bool enabled}) async {
+    try {
+      await command(HilCommand.setDuplicateUuidService, [enabled ? 1 : 0]);
+    } on UniversalBleException catch (error) {
+      throw StateError('The fixture rejected the duplicate-UUID command '
+          '(0x1c): $error. Flash a universal_ble_hil_firmware image that has '
+          'it.');
+    }
+  }
 
   Future<void> armConnectFault(Duration delay) => command(
       HilCommand.armConnectFault,

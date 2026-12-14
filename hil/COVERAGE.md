@@ -1,7 +1,8 @@
 # Hardware-in-the-loop coverage
 
-The Windows HIL suite implements 118 tests against a physical nRF52
-peripheral: 26 baseline tests, 70 fault injection tests (FIT), and 22 Windows
+The Windows HIL suite implements 122 tests against a physical nRF52
+peripheral: 26 baseline tests, 70 fault injection tests (FIT), 4 duplicate
+UUID tests (DUP), and 22 Windows
 tests. A separate close test exits the app in seven states. Skipped scenarios
 are not included in these counts. Firmware contract revision 2 (v2) is
 required.
@@ -238,7 +239,27 @@ These suites test behaviour specific to the Windows plugin.
 reports. It turns off the machine's Bluetooth, so it runs only when asked for
 with `--dart-define=HIL_ALLOW_RADIO_OFF=true`.
 
-### 3.5. Closing the app (`close_hil_test.py`)
+### 3.5. Duplicate UUIDs (`duplicate_uuid`, 4 tests)
+
+The fixture's duplicate-UUID service (opcode `1c`) is a second instance of
+the HIL service UUID, holding two instances of the deterministic-value
+characteristic UUID, each with its own User Description. The public API
+names services and characteristics by UUID only, so it cannot address those
+instances. The tests check that they are reported, and that every request by
+UUID stays on the original HIL service: the only one with a control, write or
+notify characteristic. A request that reaches the duplicate fails, or reads
+`DUPLICATE-A` or `DUPLICATE-B`. Windows tries every service with the UUID;
+Apple and Android take the first one, so the order the OS lists them in
+decides there. The suite runs on every native platform.
+
+| Test | What it does | What it catches |
+| ---- | ------------ | --------------- |
+| `DUP-001` | Discovery reports both service instances: the original with its 11 characteristics, the duplicate with two `0004` instances, each with its own `2901` | Instances merged or dropped because they share a UUID |
+| `DUP-002` | Reads, a value change, a write and its mirror, the state, a descriptor read and a notification all reach the original service | A request sent to the duplicate service or characteristic |
+| `DUP-003` | The same after a reconnect, with the duplicate already in the database at connect time | Connect-time discovery or a per-connection cache that picks the wrong instance |
+| `DUP-004` | Removing the duplicate leaves one instance, and requests still work | A request resolved to a service that is gone |
+
+### 3.6. Closing the app (`close_hil_test.py`)
 
 Builds `lib/close_scenario.dart` once per state, closes the window, and
 requires the process to exit with code 0 within 5 s. The states are: connected,
