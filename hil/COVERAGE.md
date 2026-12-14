@@ -1,7 +1,8 @@
 # Hardware-in-the-loop coverage
 
-The Windows HIL suite implements 118 tests against a physical nRF52
-peripheral: 26 baseline tests, 70 fault injection tests (FIT), and 22 Windows
+The Windows HIL suite implements 128 tests against a physical nRF52
+peripheral: 26 baseline tests, 74 fault injection tests (FIT), 6 extended
+advertising tests (EXT), and 22 Windows
 tests. A separate close test exits the app in seven states. Skipped scenarios
 are not included in these counts. Firmware contract revision 2 (v2) is
 required.
@@ -191,6 +192,15 @@ interval, so every window that must see a result lasts several seconds.
 | `FIT-ADV-008` | Three scans each see the fixture leave and return | State that breaks after repeated cycles |
 | `FIT-ADV-009` | Manufacturer data changes every 200 ms during one scan; changed values arrive in order, each with the name from the scan response | Dropped repeats, old data replacing new, a name lost between packets |
 | `FIT-ADV-010` | The fixture advertises no name; it is reported with the name Windows keeps from earlier connections, and a name filter matches it | A Windows result that differs from Android and Apple, or a name that comes and goes |
+| `FIT-ADV-011` | An extended advertisement whose counter changes every 200 ms; changes arrive in order, each a whole 124-byte payload | Extended data cut to a legacy length, or mixed with the previous packet |
+| `FIT-ADV-012` | The extended set goes silent partway through a scan and comes back | Stale extended results; an extended device not reported again |
+| `FIT-ADV-013` | A 6-byte extended payload after a 162-byte one, in the next scan | Bytes left over from a longer payload |
+| `FIT-ADV-014` | A scan finds the connectable extended set, the host connects and reads while the scan runs, the fixture disconnects, and the same scan then sees it advertise legacy again | Connecting to a device known only from extended advertising; a scan broken by a connection |
+
+`FIT-ADV-011` to `FIT-ADV-014` use the fixture's extended advertising set
+(opcode `1b`) and run on Windows and Android. They are skipped with
+`--dart-define=HIL_EXTENDED_ADVERTISING=false` on a host that does not report
+extended advertisements.
 
 ## 3. Windows coverage
 
@@ -238,7 +248,32 @@ These suites test behaviour specific to the Windows plugin.
 reports. It turns off the machine's Bluetooth, so it runs only when asked for
 with `--dart-define=HIL_ALLOW_RADIO_OFF=true`.
 
-### 3.5. Closing the app (`close_hil_test.py`)
+### 3.5. Extended advertising (`extended_advertising`, 6 tests)
+
+The fixture's second advertising set (opcode `1b`) sends BLE 5 extended PDUs
+from a second address: the fixture's own with the lowest bit of its last byte
+flipped. Its data is up to 166 bytes, more than any legacy PDU holds, so a
+result carrying all of it was received extended. After each scan, fixture
+telemetry confirms the set was on air, so a test that sees nothing knows the
+host did not report it. The suite runs on Windows and Android.
+
+| Test | What it does | What it catches |
+| ---- | ------------ | --------------- |
+| `EXT-001` | A non-connectable extended advertisement with 166 bytes of data is reported whole, with its name, as not connectable | Extended scanning not turned on; data cut to a legacy length |
+| `EXT-002` | A scannable extended set, whose name and data come only in the scan response, is reported with both, and no result carries part of them | Extended scan responses not merged, or merged partially |
+| `EXT-003` | A device that advertises only extended and connectable is reported as connectable; the host connects, discovers, reads, and the fixture returns to legacy advertising after the fixture disconnects | Connecting to a device known only from extended advertising |
+| `EXT-004` | Legacy and extended sets advertise at once; each is reported with its own data | One set's data merged into the other |
+| `EXT-005` | Ten scans start and stop while the extended set advertises | A crash or failure in `startScan` (#411) |
+| `EXT-006` | Android: `AndroidOptions(legacy: true)` hides the extended set; `legacy: false` reports both | The legacy scan option ignored |
+
+With `--dart-define=HIL_EXTENDED_ADVERTISING=false`, for a host that does not
+report extended advertisements (Windows 10 1903/1909, or a Bluetooth 4
+adapter), `EXT-004` and `EXT-005` require that no extended result arrives and
+that scanning works, and the others are skipped. On Windows 10 1903/1909 that
+is the regression test for #411, which crashed the app on its first
+`startScan`.
+
+### 3.6. Closing the app (`close_hil_test.py`)
 
 Builds `lib/close_scenario.dart` once per state, closes the window, and
 requires the process to exit with code 0 within 5 s. The states are: connected,

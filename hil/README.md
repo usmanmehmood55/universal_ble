@@ -9,11 +9,12 @@ repository. Test commands go over BLE. USB serial is only used for Zephyr logs.
 
 ## 1. Current coverage
 
-The Windows suite contains 118 implemented hardware tests:
+The Windows suite contains 128 implemented hardware tests:
 
 - 26 baseline tests for ordinary BLE behavior;
-- 70 fault injection tests for hostile peripheral behavior, advertising
+- 74 fault injection tests for hostile peripheral behavior, advertising
   changes, timing, and lifecycle races;
+- 6 extended advertising tests, which also run on Android;
 - 22 Windows tests for request order, autoConnect, the GATT query limit,
   bonding and the radio.
 
@@ -89,7 +90,16 @@ advertising. From this directory, run:
 flutter pub get
 flutter test integration_test/baseline_hil_test.dart -d windows
 flutter test integration_test/fault_injection_hil_test.dart -d windows
+flutter test integration_test/extended_advertising_hil_test.dart -d windows
 ```
+
+The extended advertising tests and `FIT-ADV-011` to `FIT-ADV-014` need a
+fixture image with opcode `1b` and a host that reports BLE 5 extended
+advertisements: Windows 10 2004 or later with a Bluetooth 5 adapter. On a host
+without that, such as Windows 10 1903/1909, pass
+`--dart-define=HIL_EXTENDED_ADVERTISING=false`: the FIT cases are skipped, and
+`EXT-004` and `EXT-005` check instead that scanning works and reports no
+extended advertisement.
 
 If you already know the Windows device ID, you can skip the initial scan:
 

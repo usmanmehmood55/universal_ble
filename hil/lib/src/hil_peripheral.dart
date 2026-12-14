@@ -49,6 +49,7 @@ abstract final class HilCommand {
   static const pauseAdvertising = 0x18;
   static const setBonding = 0x19;
   static const setAdvertisingProfile = 0x1a;
+  static const setExtendedAdvertising = 0x1b;
 }
 
 /// Flags of [HilCommand.setAdvertisingProfile]. Each takes effect when the
@@ -76,9 +77,72 @@ abstract final class HilAdvertising {
   static const payloadPrefix = [HilPeripheral.contractRevision, 0x00];
 }
 
+/// The fixture's second advertising set ([HilCommand.setExtendedAdvertising]),
+/// which sends BLE 5 extended advertising PDUs from a second address. Like the
+/// legacy set, it advertises only while no host is connected.
+abstract final class HilExtendedAdvertising {
+  /// No extended set: the reset state.
+  static const off = 0;
+
+  /// Non-connectable and non-scannable; the data is in the advertisement.
+  static const nonConnectable = 1;
+
+  /// Scannable; the data is only in the scan response, as BLE 5 requires of
+  /// a scannable extended set.
+  static const scannable = 2;
+
+  /// Connectable. It replaces the legacy set until a host connects through
+  /// it and that connection ends, or until 20 s pass without one; until then
+  /// the fixture is reachable only at [deviceIdFor].
+  static const connectable = 3;
+
+  /// Flag: append the advertising counter, raised every 200 ms, as
+  /// [HilAdvertising.counter] does.
+  static const counter = 0x01;
+
+  static const name = 'UniversalBLE-HIL-X';
+
+  /// The longest pattern; it fills one extended PDU.
+  static const maxLength = 160;
+
+  /// From this length up, the data does not fit a legacy PDU in any mode, so
+  /// a host that reports all of it received it extended.
+  static const minimumExtendedLength = 6;
+
+  /// What starts the manufacturer data payload: the contract revision, then
+  /// `01`, where the legacy set has `00`.
+  static const payloadPrefix = [HilPeripheral.contractRevision, 0x01];
+
+  /// The manufacturer data payload for a pattern of [length] bytes, without
+  /// a counter.
+  static List<int> payload(int length) =>
+      [...payloadPrefix, for (var i = 0; i < length; i++) i];
+
+  /// The extended set's address: the fixture's own with the lowest bit of its
+  /// last byte flipped.
+  static String deviceIdFor(String fixtureDeviceId) {
+    final octets = fixtureDeviceId.split(':');
+    if (octets.length != 6) {
+      throw ArgumentError.value(
+          fixtureDeviceId, 'fixtureDeviceId', 'not a Bluetooth address');
+    }
+    final last = int.parse(octets.last, radix: 16) ^ 0x01;
+    var digits = last.toRadixString(16).padLeft(2, '0');
+    if (octets.last.toUpperCase() == octets.last) {
+      digits = digits.toUpperCase();
+    }
+    return [...octets.take(5), digits].join(':');
+  }
+}
+
 final class HilTelemetry {
+  /// Firmware older than [HilCommand.setExtendedAdvertising] reports 36
+  /// bytes, without the extended advertising counters.
   HilTelemetry(Uint8List value) {
-    if (value.length != 36) throw StateError('Expected 36 telemetry bytes');
+    if (value.length != 36 && value.length != 42) {
+      throw StateError('Expected 36 or 42 telemetry bytes, received '
+          '${value.length}');
+    }
     final data = ByteData.sublistView(value);
     indicationPending = data.getUint16(0, Endian.little) != 0;
     indicationsCompleted = data.getUint16(2, Endian.little);
@@ -97,6 +161,15 @@ final class HilTelemetry {
     disconnectTimersArmed = data.getUint16(30, Endian.little);
     disconnectTimersAttempted = data.getUint16(32, Endian.little);
     disconnectTimersCancelled = data.getUint16(34, Endian.little);
+    if (value.length >= 42) {
+      extendedStarts = data.getUint16(36, Endian.little);
+      extendedLastError = data.getInt16(38, Endian.little);
+      extendedConnections = data.getUint16(40, Endian.little);
+    } else {
+      extendedStarts = null;
+      extendedLastError = null;
+      extendedConnections = null;
+    }
   }
   late final bool indicationPending;
   late final int indicationsCompleted;
@@ -115,6 +188,17 @@ final class HilTelemetry {
   late final int disconnectTimersArmed;
   late final int disconnectTimersAttempted;
   late final int disconnectTimersCancelled;
+
+  /// Times the extended set went on air since reset; null on older firmware.
+  late final int? extendedStarts;
+
+  /// The last error starting the extended set since reset (a negative
+  /// errno), or 0; null on older firmware.
+  late final int? extendedLastError;
+
+  /// Connections made through the extended set since reset; null on older
+  /// firmware.
+  late final int? extendedConnections;
 }
 
 final class HilState {
@@ -219,7 +303,6 @@ final class HilPeripheral {
     }
   }
 
-
   Future<void> close() =>
       UniversalBle.disconnect(deviceId, timeout: operationTimeout);
 
@@ -323,6 +406,33 @@ final class HilPeripheral {
   /// bytes, or 2 with [HilAdvertising.counter]. Reset restores the default.
   Future<void> setAdvertisingProfile(int flags, {List<int> extra = const []}) =>
       command(HilCommand.setAdvertisingProfile, [flags, ...extra]);
+
+  /// Puts the fixture's extended advertising set on air in [mode] (see
+  /// [HilExtendedAdvertising]) once the host disconnects, with a pattern of
+  /// [length] bytes and, with [counter], the advertising counter. Reset turns
+  /// it off.
+  Future<void> setExtendedAdvertising(int mode,
+      {int length = 0, bool counter = false}) async {
+    RangeError.checkValueInInterval(mode, HilExtendedAdvertising.off,
+        HilExtendedAdvertising.connectable, 'mode');
+    RangeError.checkValueInInterval(
+        length, 0, HilExtendedAdvertising.maxLength, 'length');
+    try {
+      await command(HilCommand.setExtendedAdvertising,
+          [mode, counter ? HilExtendedAdvertising.counter : 0, length]);
+    } on UniversalBleException catch (error) {
+      throw StateError('The fixture rejected the extended advertising command '
+          '(0x1b): $error. Flash a universal_ble_hil_firmware image that has '
+          'it.');
+    }
+  }
+
+  /// The fixture as its extended set presents it: another address, the same
+  /// GATT database. Connect to it only while the extended set is connectable.
+  HilPeripheral get extended => HilPeripheral._(BleDevice(
+        deviceId: HilExtendedAdvertising.deviceIdFor(deviceId),
+        name: HilExtendedAdvertising.name,
+      ));
 
   Future<void> armConnectFault(Duration delay) => command(
       HilCommand.armConnectFault,

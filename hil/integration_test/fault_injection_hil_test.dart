@@ -256,6 +256,138 @@ void main() {
         timeout: const Timeout(Duration(minutes: 1)),
         skip: defaultTargetPlatform != TargetPlatform.windows,
       );
+      testWidgets(
+        '[FIT-ADV-011] reports extended advertising data that changes during '
+        'a scan, in full each time',
+        (_) async {
+          const length = 120;
+          await peripheral.setExtendedAdvertising(
+              HilExtendedAdvertising.nonConnectable,
+              length: length,
+              counter: true);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(
+              peripheral.extended, Stopwatch()..start(),
+              until: const Duration(seconds: 8));
+
+          final payloads = [
+            for (final result in seen) _fixturePayload(result.device)
+          ];
+          final counters = payloads.map(_counter).toList();
+          debugPrint('FIT-ADV-011: ${seen.length} results, counters '
+              '${counters.toSet().length} distinct');
+          expect(counters.toSet().length, greaterThanOrEqualTo(4),
+              reason: 'a changed extended advertisement is reported');
+          for (var i = 1; i < counters.length; i++) {
+            expect(counters[i], greaterThanOrEqualTo(counters[i - 1]),
+                reason: 'an older advertisement replaced a newer one');
+          }
+          // Every update is a whole 124-byte payload: none cut short at a
+          // legacy length, none mixed with the previous one.
+          for (final payload in payloads) {
+            expect(payload.sublist(0, payload.length - 2),
+                HilExtendedAdvertising.payload(length));
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
+        skip: _extendedSkipped,
+      );
+      testWidgets(
+        '[FIT-ADV-012] rediscovers an extended advertiser after it goes '
+        'silent during a scan',
+        (_) async {
+          await peripheral.setExtendedAdvertising(
+              HilExtendedAdvertising.nonConnectable,
+              length: 100);
+          // The pause is timed from when the fixture receives it.
+          final clock = Stopwatch()..start();
+          await peripheral.pauseAdvertising(_gap, after: _gapStart);
+          await _leaveForScan(peripheral);
+          final seen = await _scanFixture(peripheral.extended, clock,
+              until: _gapStart + _gap + const Duration(seconds: 4));
+          _expectGap(seen, _gapStart, _gap, reason: 'extended set:');
+          for (final result in seen) {
+            expect(_fixturePayload(result.device),
+                HilExtendedAdvertising.payload(100));
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
+        skip: _extendedSkipped,
+      );
+      testWidgets(
+        '[FIT-ADV-013] reports a shorter extended payload exactly after a '
+        'longer one',
+        (_) async {
+          const long = HilExtendedAdvertising.maxLength;
+          const short = HilExtendedAdvertising.minimumExtendedLength;
+          await peripheral.setExtendedAdvertising(
+              HilExtendedAdvertising.nonConnectable,
+              length: long);
+          await _leaveForScan(peripheral);
+          final before = await _scanFixture(
+              peripheral.extended, Stopwatch()..start(),
+              until: _shortScan);
+          expect(before, isNotEmpty);
+          expect(_fixturePayload(before.last.device),
+              HilExtendedAdvertising.payload(long));
+
+          await peripheral.reconnect();
+          await peripheral.setExtendedAdvertising(
+              HilExtendedAdvertising.nonConnectable,
+              length: short);
+          await _leaveForScan(peripheral);
+          final after = await _scanFixture(
+              peripheral.extended, Stopwatch()..start(),
+              until: _shortScan);
+
+          expect(after, isNotEmpty);
+          // No bytes are left over from the 166-byte payload.
+          for (final result in after) {
+            expect(_fixturePayload(result.device),
+                HilExtendedAdvertising.payload(short));
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 1)),
+        skip: _extendedSkipped,
+      );
+      testWidgets(
+        '[FIT-ADV-014] connects to an extended-only device during a scan, '
+        'then sees the fixture come back as a legacy advertiser',
+        (_) async {
+          final extended = peripheral.extended;
+          await peripheral.setExtendedAdvertising(
+              HilExtendedAdvertising.connectable,
+              length: 40);
+          await _leaveForScan(peripheral);
+          final clock = Stopwatch()..start();
+          final seen = await _scanFixture(peripheral, clock,
+              until: const Duration(seconds: 25), during: () async {
+            final found = await _waitForResult(extended.deviceId);
+            expect(found.connectable, isTrue);
+            // Connect while the scan keeps running.
+            await extended.reconnect();
+            expect(utf8.decode(await extended.read(HilUuid.read)),
+                'HIL-READ-V1');
+            expect((await extended.readTelemetry()).extendedConnections, 1);
+            expect(await UniversalBle.isScanning(), isTrue);
+            await extended.requestDisconnect(const Duration(milliseconds: 100));
+            await _waitUntil(() async =>
+                await UniversalBle.getConnectionState(extended.deviceId) ==
+                BleConnectionState.disconnected);
+          });
+
+          // The connection through the extended set has ended, so the fixture
+          // advertises at its own address again, and the same scan sees it.
+          expect(seen, isNotEmpty,
+              reason: 'the fixture returned as a legacy advertiser');
+          for (final result in seen) {
+            expect(_fixturePayload(result.device),
+                HilAdvertising.payloadPrefix);
+          }
+        },
+        timeout: const Timeout(Duration(minutes: 2)),
+        skip: _extendedSkipped,
+      );
     });
 
     group('connection establishment and teardown', () {
@@ -1905,6 +2037,25 @@ const _gap = Duration(seconds: 4);
 const _scanSlack = Duration(milliseconds: 500);
 const _shortScan = Duration(seconds: 5);
 
+/// The extended advertising cases run on Windows and Android, on a host that
+/// reports extended advertisements; pass
+/// `--dart-define=HIL_EXTENDED_ADVERTISING=false` on one that does not.
+final _extendedSkipped = kIsWeb ||
+    !const bool.fromEnvironment('HIL_EXTENDED_ADVERTISING',
+        defaultValue: true) ||
+    (defaultTargetPlatform != TargetPlatform.windows &&
+        defaultTargetPlatform != TargetPlatform.android);
+
+/// Waits for the first scan result for [deviceId] from a scan already running.
+Future<BleDevice> _waitForResult(String deviceId,
+    {Duration timeout = const Duration(seconds: 10)}) {
+  final id = UniversalBle.canonicalDeviceId(deviceId);
+  return UniversalBle.scanStream
+      .firstWhere(
+          (device) => UniversalBle.canonicalDeviceId(device.deviceId) == id)
+      .timeout(timeout);
+}
+
 typedef _ScanResult = ({Duration at, BleDevice device});
 
 /// The fixture advertises only without a connection. A peripheral-initiated
@@ -1919,12 +2070,13 @@ Future<void> _leaveForScan(HilPeripheral peripheral) async {
 
 /// Scans until [until] on [clock] and returns each result for the fixture,
 /// matched by device ID so a changed name or service still counts, with the
-/// [clock] time it arrived.
+/// [clock] time it arrived. [during] runs once the scan has started.
 Future<List<_ScanResult>> _scanFixture(
   HilPeripheral peripheral,
   Stopwatch clock, {
   required Duration until,
   ScanFilter? filter,
+  Future<void> Function()? during,
 }) async {
   final id = UniversalBle.canonicalDeviceId(peripheral.deviceId);
   final seen = <_ScanResult>[];
@@ -1935,6 +2087,7 @@ Future<List<_ScanResult>> _scanFixture(
   });
   try {
     await UniversalBle.startScan(scanFilter: filter);
+    if (during != null) await during();
     final remaining = until - clock.elapsed;
     if (remaining > Duration.zero) await Future<void>.delayed(remaining);
   } finally {
